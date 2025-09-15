@@ -1,0 +1,296 @@
+diff --git a/Makefile b/Makefile
+index b971308..1f68a81 100644
+--- a/Makefile
++++ b/Makefile
+@@ -157,6 +157,9 @@ UPROGS=\
+ 	$U/_grind\
+ 	$U/_wc\
+ 	$U/_zombie\
++	$U/_sleep\
++	$U/_pingpong\
++	$U/_find\
+ 
+ 
+ ifeq ($(LAB),syscall)
+@@ -242,15 +245,8 @@ qemu-gdb: $K/kernel .gdbinit fs.img
+ 	@echo "*** Now run 'gdb' in another window." 1>&2
+ 	$(QEMU) $(QEMUOPTS) -S $(QEMUGDB)
+ 
+-GDBARGS = 
+-GDBARGS += -ex 'set architecture riscv:rv64'
+-GDBARGS += -ex 'target remote 127.0.0.1:$(GDBPORT)'
+-GDBARGS += -ex 'symbol-file kernel/kernel'
+-GDBARGS += -ex 'set riscv use-compressed-breakpoints yes'
+-
+-
+ gdb: 
+-	$(GDB) $(GDBARGS)
++	$(GDB)
+ 
+ ##
+ ##  FOR testing lab grading script
+diff --git a/commands.gdb b/commands.gdb
+new file mode 100644
+index 0000000..bd13ad0
+--- /dev/null
++++ b/commands.gdb
+@@ -0,0 +1,91 @@
++b main.c:29
++c
++s
++n
++n
++n
++n
++n
++n
++n
++p p->name
++finish
++b main.c:42
++c
++s
++n
++n
++n
++n
++n
++n
++n
++n
++si
++si
++si 10
++si 10
++si 10
++si
++n
++n
++n
++n
++n
++s
++n
++n
++n
++n
++n
++n
++n
++n
++n
++n
++u 112
++si
++si
++si
++si
++si
++si
++si
++si
++si
++si
++si
++si
++si
++si 10
++si 10
++si 10
++si 10
++si 10
++si 10
++si 10
++si 10
++si
++si
++n
++n
++n
++n
++n
++n
++n
++n
++n
++n
++n
++n
++n
++n
++si
++si
++n
++n
++p p->name
++n
++q
++da
+\ No newline at end of file
+diff --git a/user/find.c b/user/find.c
+new file mode 100644
+index 0000000..66ca228
+--- /dev/null
++++ b/user/find.c
+@@ -0,0 +1,67 @@
++#include "kernel/types.h"
++#include "kernel/stat.h"
++#include "user/user.h"
++#include "kernel/fs.h"
++
++void find(char *path, char *target) {
++  char buf[512], *p;
++  int fd;
++  struct dirent de;
++  struct stat st;
++
++  if ((fd = open(path, 0)) < 0) {
++    fprintf(2, "find: cannot open %s\n", path);
++    return;
++  }
++
++  if (fstat(fd, &st) < 0) {
++    fprintf(2, "find: cannot stat %s\n", path);
++    close(fd);
++    return;
++  }
++
++  if (st.type != T_DIR) {
++    close(fd);
++    return;
++  }
++
++  if (strlen(path) + 1 + DIRSIZ + 1 > sizeof(buf)) {
++    fprintf(2, "find: path too long: %s\n", path);
++    close(fd);
++    return;
++  }
++  strcpy(buf, path);
++  p = buf + strlen(buf);
++  *p++ = '/';
++
++  while (read(fd, &de, sizeof(de)) == sizeof(de)) {
++    if (de.inum == 0) continue;
++    memmove(p, de.name, DIRSIZ);
++    p[DIRSIZ] = 0;
++
++    if (stat(buf, &st) < 0) {
++      fprintf(2, "find: cannot stat %s\n", buf);
++      continue;
++    }
++
++    if (strcmp(de.name, target) == 0) {
++      printf("%s\n", buf);
++    }
++
++    if (st.type == T_DIR && strcmp(de.name, ".") != 0 && strcmp(de.name, "..") != 0) {
++      find(buf, target);
++    }
++  }
++
++  close(fd);
++}
++
++int main(int argc, char *argv[]) {
++  if (argc != 3) {
++    fprintf(2, "usage: find <path> <name>\n");
++    exit(1);
++  }
++
++  find(argv[1], argv[2]);
++  exit(0);
++}
+\ No newline at end of file
+diff --git a/user/pingpong.c b/user/pingpong.c
+new file mode 100644
+index 0000000..5fcb6d2
+--- /dev/null
++++ b/user/pingpong.c
+@@ -0,0 +1,67 @@
++#include "kernel/types.h"
++#include "kernel/stat.h"
++#include "user/user.h"
++
++int main(void) {
++    int c2f[2];
++    int f2c[2];
++    int parent_pid;
++    char buf;
++
++    if (pipe(c2f) < 0 || pipe(f2c) < 0) {
++        fprintf(2, "pipe creation failed\n");
++        exit(1);
++    }
++
++    int pid = fork();
++    if (pid < 0) {
++        fprintf(2, "fork failed\n");
++        exit(1);
++    } else if (pid == 0) {
++        close(f2c[1]);
++        if (read(f2c[0], &parent_pid, sizeof(parent_pid)) != sizeof(parent_pid)) {
++            fprintf(2, "child read parent pid failed\n");
++            exit(1);
++        }
++        if (read(f2c[0], &buf, 1) != 1) {
++            fprintf(2, "child read from f2c failed\n");
++            exit(1);
++        }
++        close(f2c[0]);
++
++        printf("%d: received ping from pid %d\n", getpid(), parent_pid);
++
++        close(c2f[0]);
++        if (write(c2f[1], &buf, 1) != 1) {
++            fprintf(2, "child write to c2f failed\n");
++            exit(1);
++        }
++        close(c2f[1]);
++        exit(0);
++    } else {
++        close(f2c[0]);
++        parent_pid = getpid();
++        if (write(f2c[1], &parent_pid, sizeof(parent_pid)) != sizeof(parent_pid)) {
++            fprintf(2, "parent write pid failed\n");
++            exit(1);
++        }
++        if (write(f2c[1], &buf, 1) != 1) {
++            fprintf(2, "parent write to f2c failed\n");
++            exit(1);
++        }
++        close(f2c[1]);
++
++        close(c2f[1]);
++        if (read(c2f[0], &buf, 1) != 1) {
++            fprintf(2, "parent read from c2f failed\n");
++            exit(1);
++        }
++        close(c2f[0]);
++
++        printf("%d: received pong from pid %d\n", getpid(), pid);
++
++        wait(0);
++    }
++
++    exit(0);
++}
+diff --git a/user/sleep.c b/user/sleep.c
+new file mode 100644
+index 0000000..afcdd79
+--- /dev/null
++++ b/user/sleep.c
+@@ -0,0 +1,13 @@
++#include "kernel/types.h"
++#include "user.h"
++
++int main(int argc, char* argv[]) {
++    if (argc != 2) {
++        printf("Sleep needs one argument!\n"); // 检查参数数量是否正确
++        exit(-1);
++    }
++    int ticks = atoi(argv[1]); // 将字符串参数转为整数
++    sleep(ticks);              // 使用系统调用sleep
++    printf("(nothing happens for a little while)\n");
++    exit(0); // 确保进程退出
++}
+\ No newline at end of file
